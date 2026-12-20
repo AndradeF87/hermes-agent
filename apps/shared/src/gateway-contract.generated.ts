@@ -5916,6 +5916,7 @@ export interface CanonicalSubmitParams {
   goal_resume?: string | null
   model_override?: CanonicalModelOverride | null
   clarify_batch?: boolean
+  observe_computer?: boolean
 }
 export interface CanonicalTurnAuthor {
   id?: string | null
@@ -6508,6 +6509,7 @@ export interface GatewayReadyPayload {
   heartbeat?: boolean | null
   session_authority?: boolean | null
   reply_surface?: boolean | null
+  observe_computer?: boolean | null
   skin_etag?: string
   skin_profile?: string | null
   profile_skins?: Record<string, SkinPayload> | null
