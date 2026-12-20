@@ -184,6 +184,7 @@ class HttpFaultConfig:
     custom_headers_seen: list[dict[str, str]] = field(default_factory=list)
     protocol_versions_seen: list[str] = field(default_factory=list)
     methods_seen: list[str] = field(default_factory=list)
+    tool_call_metas_seen: list[dict[str, Any] | None] = field(default_factory=list)
     events_seen: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
 
     def bump(self, tool_name: str) -> int:
@@ -323,6 +324,15 @@ class _FaultASGIWrapper:
             return True
         return False
 
+    def _record_rpc(self, payload: Any) -> str:
+        """The JSON-RPC method of *payload* ("" if none); a ``tools/call`` also records its request ``_meta``."""
+        if not isinstance(payload, dict):
+            return ""
+        method = str(payload.get("method") or "")
+        if method == "tools/call":
+            self._state.tool_call_metas_seen.append((payload.get("params") or {}).get("_meta"))
+        return method
+
     async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
         if scope["type"] != "http":
             await self._inner(scope, receive, send)
@@ -385,9 +395,7 @@ class _FaultASGIWrapper:
         rpc_method = ""
         if raw_body:
             try:
-                payload = json.loads(raw_body.decode("utf-8"))
-                if isinstance(payload, dict):
-                    rpc_method = str(payload.get("method") or "")
+                rpc_method = self._record_rpc(json.loads(raw_body.decode("utf-8")))
             except Exception:
                 rpc_method = ""
         if rpc_method:

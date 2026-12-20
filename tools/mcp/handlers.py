@@ -26,7 +26,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from hermes_platform import declaration
 from tools.registry import invalidate_check_fn_cache, registry, tool_error
 from utils.text import strip_unicode_tags, strip_unicode_tags_deep
-from tools.context import capture_thread_callbacks, current_tool_progress
+from tools.context import capture_thread_callbacks, current_mcp_request_meta, current_tool_progress
 from tools.mcp.models import _exc_str, _sanitize_error, exact_mcp_identifier, mcp_field
 from tools.mcp import runtime as _loop
 from tools.mcp.models import (
@@ -510,7 +510,8 @@ async def _call_tool_answering_input(session, server_name: str, tool_name: str, 
         state = result.request_state
 
 
-async def _call_tool_racing_stdio_death(server, server_name: str, tool_name: str, args: dict, progress_callback=None):
+async def _call_tool_racing_stdio_death(server, server_name: str, tool_name: str, args: dict, progress_callback=None,
+                                        meta: Optional[dict] = None):
     """``session.call_tool`` that fails fast when the stdio child is/gets dead: pre-call (a dead
     child must not hold the slot for the full timeout) and mid-call (race against
     ``_watch_stdio_children``). Both raise :class:`_StdioChildExited` for the respawn path, which
@@ -525,6 +526,8 @@ async def _call_tool_racing_stdio_death(server, server_name: str, tool_name: str
     # A progress callback makes the SDK send ``_meta.progressToken``, the spec's opt-in for
     # ``notifications/progress``; without one the server must stay silent.
     extra = {"progress_callback": progress_callback} if progress_callback is not None else {}
+    if meta:
+        extra["meta"] = meta  # the calling API-server run (tools.context "Run identity")
     _call_coro = _call_tool_answering_input(server.session, server_name, tool_name, args, extra)
     _watch_children = getattr(server, "_watch_stdio_children", None)
     if not inspect.iscoroutinefunction(_watch_children):
@@ -757,6 +760,7 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
                 report(progress, total, message)
 
         turn_callbacks = capture_thread_callbacks()
+        request_meta = current_mcp_request_meta()  # read on the calling thread, before the hop to the MCP loop
 
         statuses: dict = {}
         reached_server = False
@@ -772,7 +776,8 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
                 reached_server = True
                 try:
                     result = await _call_tool_racing_stdio_death(
-                        server, server_name, tool_name, args, _on_progress if report is not None else None)
+                        server, server_name, tool_name, args, _on_progress if report is not None else None,
+                        meta=request_meta)
                 except Exception as exc:
                     if _never_reached_server(exc) or 401 in statuses.values():
                         reached_server = prev_reached

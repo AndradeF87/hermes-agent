@@ -50,6 +50,13 @@ fires it on the MCP event loop). Emission is throttled per call so a chatty serv
 UI; the first update and the one reaching ``total`` always pass.
 
 **Call identity.** ``CallIds`` holds the ids of one tool call for hooks and middleware.
+
+**Run identity.** Inside an API-server run (``POST /v1/runs``) the turn binds the run with
+``bound_api_run``; every MCP ``tools/call`` it makes then carries the run id and session id in the
+request ``_meta`` (``current_mcp_request_meta``). One MCP connection per server is shared by every run
+(fixed headers), so ``_meta`` is the only per-call place a server can learn which run called it.
+Context-scoped like the approval ContextVars: workers started with ``propagate_context_to_thread``
+keep it, anything outside the run never sees it.
 """
 
 from __future__ import annotations
@@ -556,3 +563,32 @@ before_tool_handler: contextvars.ContextVar[Callable[[CallIds], None] | None] = 
 class ToolNotStarted(RuntimeError):
     """Raised by ``before_tool_handler`` to keep a handler from starting: an expected refusal the model
     reads as the call's result, not a dispatch crash."""
+
+
+# --- Run identity (MCP ``tools/call`` ``_meta``) ---
+
+# MCP ``_meta`` keys are namespaced with a reverse-DNS prefix the sender owns; ``modelcontextprotocol``
+# and ``mcp`` prefixes are reserved for the protocol (see tools.mcp.schema._is_reserved_mcp_meta_key).
+MCP_RUN_ID_META_KEY = "com.nousresearch.hermes/run_id"
+MCP_SESSION_ID_META_KEY = "com.nousresearch.hermes/session_id"
+_mcp_request_meta: contextvars.ContextVar[Optional[dict[str, str]]] = contextvars.ContextVar(
+    "mcp_request_meta", default=None)
+
+
+@contextlib.contextmanager
+def bound_api_run(run_id: str, session_id: Optional[str] = None) -> Generator[None, None, None]:
+    """Bind an API-server run for the MCP tool calls made inside it (see "Run identity" above)."""
+    meta = {MCP_RUN_ID_META_KEY: str(run_id)}
+    if session_id:
+        meta[MCP_SESSION_ID_META_KEY] = str(session_id)
+    token = _mcp_request_meta.set(meta)
+    try:
+        yield
+    finally:
+        _mcp_request_meta.reset(token)
+
+
+def current_mcp_request_meta() -> Optional[dict[str, str]]:
+    """The ``_meta`` entries for an MCP request made now: the bound run, else None (nothing is sent)."""
+    meta = _mcp_request_meta.get()
+    return dict(meta) if meta else None
